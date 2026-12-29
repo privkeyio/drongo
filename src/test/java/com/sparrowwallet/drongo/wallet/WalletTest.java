@@ -23,6 +23,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigInteger;
+import java.time.Duration;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Date;
@@ -714,6 +715,80 @@ public class WalletTest {
         //Called directly rather than through the single argument overload, which returns before reaching the check for
         //a PSBT carrying no silent payment outputs. A caller bypassing that wrapper must still not have its signatures refused
         Assertions.assertDoesNotThrow(() -> wallet.verifySilentPaymentScripts(psbt, wallet.getSigningNodes(psbt)));
+    }
+
+    @Test
+    public void testFeeIsNotBelowMinimumRelayRate() throws InsufficientFundsException, InvalidAddressException {
+        Address address = Address.fromString("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4");
+
+        for(double minRelayFeeRate : new double[] {0.1d, 1.0d, 2.0d, 5.0d}) {
+            for(double multiple : new double[] {1.0d, 1.001d, 1.003d, 1.01d, 2.0d}) {
+                double feeRate = minRelayFeeRate * multiple;
+                Wallet wallet = buildSpendingWallet();
+                WalletTransaction max = createFeeRateTransaction(wallet, new Payment(address, "Payment", 295L, true), new MaxUtxoSelector(), feeRate, minRelayFeeRate, null, Collections.emptyList());
+                assertRelayable(max, minRelayFeeRate);
+
+                WalletTransaction change = createFeeRateTransaction(wallet, new Payment(address, "Payment", 100000L, false), new KnapsackUtxoSelector(0), feeRate, minRelayFeeRate, null, Collections.emptyList());
+                Assertions.assertEquals(2, change.getTransaction().getOutputs().size());
+                assertRelayable(change, minRelayFeeRate);
+            }
+        }
+    }
+
+    @Test
+    public void testInsufficientFeeCompletesWithUnselectedUtxo() throws InvalidAddressException {
+        Wallet dustWallet = buildSpendingWallet();
+        addUtxo(dustWallet, 30L);
+        for(double feeRate : new double[] {1.0d, 1.003d, 2.0d}) {
+            for(long fee = 105; fee <= 225; fee++) {
+                boolean sufficient = fee >= (feeRate == 2.0d ? 218 : 110);
+                assertCompletes(sufficient, dustWallet, 1000000L - fee, new KnapsackUtxoSelector(0), feeRate, null, Collections.emptyList());
+            }
+        }
+
+        //User set fee
+        assertCompletes(false, dustWallet, 999000L, new KnapsackUtxoSelector(0), 1.0d, 1010L, Collections.emptyList());
+
+        //OP_RETURN outputs are not included in the max spendable amount
+        assertCompletes(false, dustWallet, 999850L, new KnapsackUtxoSelector(0), 1.0d, null, List.of(new byte[80]));
+
+        //Coin control leaving out a UTXO
+        Wallet presetWallet = buildSpendingWallet();
+        List<BlockTransactionHashIndex> selected = List.copyOf(presetWallet.getWalletUtxos().keySet());
+        addUtxo(presetWallet, 1000L);
+        assertCompletes(false, presetWallet, 999000L, new PresetUtxoSelector(selected), 10.0d, null, Collections.emptyList());
+    }
+
+    private void addUtxo(Wallet wallet, long value) {
+        WalletNode addressNode = wallet.getNode(KeyPurpose.RECEIVE).getChildren().iterator().next();
+        Transaction funding = new Transaction();
+        funding.addInput(Sha256Hash.ZERO_HASH, 1, new Script(new byte[0]));
+        funding.addOutput(value, wallet.getAddress(addressNode));
+        wallet.updateTransactions(Map.of(funding.getTxId(), new BlockTransaction(funding.getTxId(), 800000, new Date(), 0L, funding)));
+        addressNode.getTransactionOutputs().add(new BlockTransactionHashIndex(funding.getTxId(), 800000, new Date(), 0L, 0, value));
+    }
+
+    private void assertCompletes(boolean sufficient, Wallet wallet, long amount, UtxoSelector utxoSelector, double feeRate, Long fee, List<byte[]> opReturns) throws InvalidAddressException {
+        Payment payment = new Payment(Address.fromString("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"), "Payment", amount, false);
+        Assertions.assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
+            if(sufficient) {
+                assertRelayable(createFeeRateTransaction(wallet, payment, utxoSelector, feeRate, 1.0d, fee, opReturns), 1.0d);
+            } else {
+                Assertions.assertThrows(InsufficientFundsException.class, () -> createFeeRateTransaction(wallet, payment, utxoSelector, feeRate, 1.0d, fee, opReturns));
+            }
+        }, "Paying " + amount + " at " + feeRate);
+    }
+
+    private void assertRelayable(WalletTransaction walletTransaction, double minRelayFeeRate) {
+        long minRelayFee = (long)Math.ceil(minRelayFeeRate * Math.ceil(walletTransaction.getVirtualSize()));
+        Assertions.assertTrue(walletTransaction.getFee() >= minRelayFee, "Fee " + walletTransaction.getFee() + " is below " + minRelayFee);
+    }
+
+    private WalletTransaction createFeeRateTransaction(Wallet wallet, Payment payment, UtxoSelector utxoSelector, double feeRate, double minRelayFeeRate, Long fee, List<byte[]> opReturns) throws InsufficientFundsException {
+        TransactionParameters params = new TransactionParameters(List.of(utxoSelector), Collections.emptyList(), List.of(payment), opReturns,
+                Collections.emptySet(), feeRate, 1.0d, minRelayFeeRate, fee, 800006, false, false, true);
+
+        return wallet.createWalletTransaction(params);
     }
 
     private Wallet buildFundedSpWallet() {
