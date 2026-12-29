@@ -1218,11 +1218,6 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
             double noChangeVSize = WalletTransaction.getVirtualSize(transaction, outputs);
             long noChangeFeeRequiredAmt = params.getRequiredFeeAmount(noChangeVSize);
 
-            //Add 1 satoshi to accommodate longer signatures when feeRate equals the current or common min relay fee to ensure fee is sufficient for maximum "relayability"
-            if(params.isMinRelayRate()) {
-                noChangeFeeRequiredAmt++;
-            }
-
             //If sending all selected utxos, set the recipient amount to equal to total of those utxos less the no change fee
             long maxSendAmt = totalSelectedAmt - noChangeFeeRequiredAmt;
 
@@ -1242,11 +1237,12 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
 
             //If insufficient fee, increase value required from inputs to include the fee and try again
             if(differenceAmt < noChangeFeeRequiredAmt) {
-                valueRequiredAmt = totalSelectedAmt + 1;
-                //If we haven't selected all UTXOs yet, don't require more than the max spendable amount
-                if(valueRequiredAmt > maxSpendableAmt && transaction.getInputs().size() < availableTxos.size()) {
-                    valueRequiredAmt = maxSpendableAmt;
+                long nextValueRequiredAmt = totalSelectedAmt + 1;
+                //If we haven't selected all UTXOs yet, don't require more than the max spendable amount, unless that has already been tried as the same UTXOs can be selected indefinitely
+                if(nextValueRequiredAmt > maxSpendableAmt && valueRequiredAmt < maxSpendableAmt && transaction.getInputs().size() < availableTxos.size()) {
+                    nextValueRequiredAmt = maxSpendableAmt;
                 }
+                valueRequiredAmt = nextValueRequiredAmt;
 
                 continue;
             }
@@ -1262,9 +1258,6 @@ public class Wallet extends Persistable implements Comparable<Wallet> {
                 //Change output is required, determine new fee once change output has been added
                 double changeVSize = noChangeVSize + changeOutput.getLength() * numSets;
                 long changeFeeRequiredAmt = params.getRequiredFeeAmount(changeVSize);
-                if(params.isMinRelayRate()) {
-                    changeFeeRequiredAmt++;
-                }
                 while(changeFeeRequiredAmt % numSets > 0) {
                     changeFeeRequiredAmt++;
                 }

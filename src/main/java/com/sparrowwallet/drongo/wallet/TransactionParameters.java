@@ -36,6 +36,23 @@ public record TransactionParameters(List<UtxoSelector> utxoSelectors, List<TxoFi
     }
 
     public long getRequiredFeeAmount(double virtualSize) {
-        return fee == null ? (long)Math.floor(feeRate * virtualSize) : fee;
+        if(fee != null) {
+            return fee;
+        }
+
+        long requiredFeeAmt = (long)Math.floor(feeRate * virtualSize);
+
+        //Add 1 satoshi to accommodate longer signatures when feeRate equals the current or common min relay fee to ensure fee is sufficient for maximum "relayability"
+        if(isMinRelayRate()) {
+            requiredFeeAmt++;
+        }
+
+        //Rounding down can otherwise leave the fee below the min relay fee, which nodes charge on the virtual size rounded up
+        if(minRelayFeeRate > 0d && feeRate >= minRelayFeeRate) {
+            long minRelayFeeAmt = Math.max((long)Math.floor(minRelayFeeRate * virtualSize) + 1, (long)Math.ceil(minRelayFeeRate * Math.ceil(virtualSize)));
+            return Math.max(requiredFeeAmt, minRelayFeeAmt);
+        }
+
+        return requiredFeeAmt;
     }
 }
