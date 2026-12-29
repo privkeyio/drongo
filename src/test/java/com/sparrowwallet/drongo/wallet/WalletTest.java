@@ -759,6 +759,42 @@ public class WalletTest {
         assertCompletes(false, presetWallet, 999000L, new PresetUtxoSelector(selected), 10.0d, null, Collections.emptyList());
     }
 
+    @Test
+    public void testFeeCoversOptedInSignatures() throws Exception {
+        for(ScriptType scriptType : new ScriptType[] {ScriptType.P2TR, ScriptType.P2WPKH}) {
+            for(int inputs = 1; inputs <= 10; inputs++) {
+                Wallet wallet = new Wallet();
+                wallet.setPolicyType(PolicyType.SINGLE_HD);
+                wallet.setScriptType(scriptType);
+                DeterministicSeed seed = new DeterministicSeed("absent essay fox snake vast pumpkin height crouch silent bulb excuse razor", "", 0, DeterministicSeed.Type.BIP39);
+                wallet.getKeystores().add(Keystore.fromSeed(seed, PolicyType.SINGLE_HD, scriptType.getDefaultDerivation()));
+                wallet.setDefaultPolicy(Policy.getPolicy(PolicyType.SINGLE_HD, scriptType, wallet.getKeystores(), 1));
+                wallet.setStoredBlockHeight(800006);
+                for(int i = 0; i < inputs; i++) {
+                    addUtxo(wallet, 1000000L + i);
+                }
+
+                Payment payment = new Payment(Address.fromString("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"), "Payment", 1000L, true);
+                WalletTransaction walletTransaction = createFeeRateTransaction(wallet, payment, new MaxUtxoSelector(), 1.0d, 1.0d, null, Collections.emptyList());
+                Assertions.assertEquals(inputs, walletTransaction.getTransaction().getInputs().size());
+
+                PSBT psbt = walletTransaction.createPSBT();
+                psbt.getPsbtInputs().forEach(psbtInput -> psbtInput.setSigHash(SigHash.UNIFIED_ALL));
+                wallet.sign(psbt);
+                if(scriptType == ScriptType.P2TR) {
+                    psbt.getPsbtInputs().forEach(psbtInput -> Assertions.assertEquals(SigHash.UNIFIED_ALL.value, psbtInput.getTapKeyPathSignature().sighashFlags));
+                }
+                wallet.finalise(psbt);
+                double signedVirtualSize = psbt.extractTransaction().getVirtualSize();
+                if(scriptType == ScriptType.P2TR) {
+                    Assertions.assertEquals(signedVirtualSize, walletTransaction.getVirtualSize());
+                }
+                long minRelayFee = (long)Math.ceil(signedVirtualSize);
+                Assertions.assertTrue(walletTransaction.getFee() >= minRelayFee, scriptType + " with " + inputs + " inputs pays " + walletTransaction.getFee() + " of " + minRelayFee);
+            }
+        }
+    }
+
     private void addUtxo(Wallet wallet, long value) {
         WalletNode addressNode = wallet.getNode(KeyPurpose.RECEIVE).getChildren().iterator().next();
         Transaction funding = new Transaction();
